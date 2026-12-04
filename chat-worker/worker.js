@@ -260,7 +260,7 @@ async function preguntar(env, pedido, opciones) {
         }
         const texto = textoDe(r.c);
         if (texto) {
-          const vistos = {}, fuentes = vistas.filter((x) => { if (vistos[x.u]) return false; vistos[x.u] = 1; return true; }).slice(0, 6);
+          const vistos = {}, fuentes = vistas.filter((x) => { const k = x.t || x.u; if (vistos[k] || vistos[x.u]) return false; vistos[k] = vistos[x.u] = 1; return true; }).slice(0, 6);
           return { text: texto, model: modelo, web: busquedas.length > 0, sources: fuentes, searches: busquedas.slice(0, 4), traza };
         }
         fallo = { status: 'vacío', texto: (r.c && r.c.finishReason) || '' };
@@ -332,7 +332,9 @@ export default {
     const memoria = (Array.isArray(body.memoria) ? body.memoria : []).slice(-60)
       .map((x) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 300)).filter(Boolean);
     const quien = String(body.nombre || '').slice(0, 40).trim();
-    const sobreUsuario = '\n\n=== LO QUE SABES DEL USUARIO ===\n' + (quien ? 'Se llama ' + quien + '.\n' : '') +
+    const hoy = new Date().toLocaleString('es-PE', { timeZone: 'America/Lima', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    const fecha = '\n\nFECHA Y HORA ACTUAL (Lima): ' + hoy + '. Usa este año en tus búsquedas; lo que no sea de estos días no es noticia de hoy.';
+    const sobreUsuario = fecha + '\n\n=== LO QUE SABES DEL USUARIO ===\n' + (quien ? 'Se llama ' + quien + '.\n' : '') +
       (memoria.length ? memoria.map((x) => '- ' + x).join('\n') : '(todavía nada: si te cuenta algo útil sobre él, anótalo con [[recordar:...]])');
 
     const pedido = {

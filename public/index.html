@@ -2167,7 +2167,7 @@ function chShort(s,n){s=String(s||'');return s.length>n?s.slice(0,n-1)+'…':s;}
 /* --- lo que la IA sabe: un resumen compacto de los datos del día --- */
 function chContext(userText,withImg){
   var now=Date.now()/1000,L=[],th=state.th,txt=chNorm(userText);
-  L.push('Ahora en Lima: '+new Date().toLocaleString('es-PE',{timeZone:TZ,weekday:'long',day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}));
+  L.push('Ahora en Lima: '+new Date().toLocaleString('es-PE',{timeZone:TZ,weekday:'long',day:'numeric',month:'long',year:'numeric',hour:'2-digit',minute:'2-digit'}));
   L.push('Umbral (probabilidad mínima) elegido por el usuario: '+pct(th)+'%');
   if(BRAIN)L.push('El cerebro ya aprendió de '+BRAIN.n+' pronósticos cerrados.');
   if(CAL&&CAL.global)L.push('Acierto real global: '+Math.round(CAL.global.real*100)+'% de '+CAL.global.n+' pronósticos (el modelo prometía '+Math.round(CAL.global.pred*100)+'%).');
