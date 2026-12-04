@@ -133,7 +133,8 @@ const MODELOS_CF = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3
 async function respaldoCloudflare(env, pedido) {
   if (!env.AI) return null;
   const sistema = ((pedido.systemInstruction && pedido.systemInstruction.parts) || []).map((p) => p.text || '').join('\n');
-  const mensajes = [{ role: 'system', content: sistema.slice(0, 90000) }].concat((pedido.contents || []).map((c) => ({
+  const aviso = 'IMPORTANTE: en este momento NO tienes acceso a internet. No digas que buscaste en la web ni cites ESPN u otras fuentes; usa solo los DATOS DEL CEREBRO y avisa que no pudiste revisar noticias de último momento. Las jugadas se escriben EXACTAMENTE así: [[pick:ID|Mercado]] o [[combo:ID|Mercado;ID|Mercado]].\n\n';
+  const mensajes = [{ role: 'system', content: aviso + sistema.slice(0, 90000) }].concat((pedido.contents || []).map((c) => ({
     role: c.role === 'model' ? 'assistant' : 'user',
     content: (c.parts || []).map((p) => p.text || (p.inlineData ? '[imagen adjunta que no puedes ver]' : '')).join(' '),
   })));
@@ -163,6 +164,7 @@ async function preguntar(env, pedido, opciones) {
   const base = op.chat ? MODELOS_CHAT : MODELOS;
   const modelos = [env.MODEL, ...base].filter((m, i, a) => m && a.indexOf(m) === i);
   const inicio = Date.now();
+  const traza = [];
   let ultimo = '';
   // cada clave tiene su propio límite gratis: si una se agota, sigue con la otra
   for (const clave of claves(env)) {
@@ -185,13 +187,15 @@ async function preguntar(env, pedido, opciones) {
           });
         } catch (e) {
           ultimo = modelo + ' tardó demasiado';
+          traza.push(modelo + (conWeb ? '+web' : '') + ' tiempo ' + (Date.now() - inicio));
           break; // pasa al siguiente modelo
         }
+        traza.push(modelo + (conWeb ? '+web' : '') + ' ' + r.status + ' ' + (Date.now() - inicio));
         if (r.ok) {
           const d = await r.json();
           const c = d.candidates && d.candidates[0];
           const texto = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
-          if (texto) return Object.assign({ text: texto, model: modelo, web: conWeb }, conWeb ? fuentes(c) : {});
+          if (texto) return Object.assign({ text: texto, model: modelo, web: conWeb, traza }, conWeb ? fuentes(c) : {});
           ultimo = 'La IA no devolvió texto (' + ((c && c.finishReason) || 'sin motivo') + ').';
           continue;
         }
@@ -205,10 +209,10 @@ async function preguntar(env, pedido, opciones) {
   // último recurso: IA gratis de Cloudflare (solo texto)
   if (!op.soloGoogle) {
     const cf = await respaldoCloudflare(env, pedido);
-    if (cf) return Object.assign(cf, { respaldo: true });
+    if (cf) return Object.assign(cf, { respaldo: true, traza });
   }
   const limite = /429|RESOURCE_EXHAUSTED/.test(ultimo);
-  return { status: limite ? 429 : 502, err: { error: limite ? 'Se acabó el límite gratis de la IA por ahora. Prueba en un rato.' : 'La IA no respondió.', detalle: ultimo, limite } };
+  return { status: limite ? 429 : 502, err: { error: limite ? 'Se acabó el límite gratis de la IA por ahora. Prueba en un rato.' : 'La IA no respondió.', detalle: ultimo, limite, traza } };
 }
 
 export default {
@@ -267,7 +271,7 @@ export default {
     };
 
     const res = await preguntar(env, pedido, { chat: true, web: body.web !== false });
-    if (res.text) return responder({ text: res.text, model: res.model, web: res.web, respaldo: !!res.respaldo, sources: res.sources || [], searches: res.searches || [] }, 200, origin);
+    if (res.text) return responder({ text: res.text, model: res.model, web: res.web, respaldo: !!res.respaldo, traza: res.traza, sources: res.sources || [], searches: res.searches || [] }, 200, origin);
     return responder(res.err, res.status, origin);
   },
 };
