@@ -4,8 +4,9 @@
  * La página manda: el código de acceso (ya cifrado), la conversación, los datos del cerebro
  * y la memoria personal del usuario. Este Worker comprueba que el código siga en data/acceso.json
  * y le pregunta a Gemini usando la clave secreta GEMINI_API_KEY, que nunca sale de Cloudflare.
- * En el chat, Gemini puede BUSCAR EN GOOGLE y LEER PÁGINAS (bajas, noticias, alineaciones, clima,
- * partidos que no están en Umbral). Si el plan gratis no deja buscar, responde igual sin la web.
+ * En el chat, Gemini puede BUSCAR EN INTERNET y LEER PÁGINAS (bajas, noticias, alineaciones, clima,
+ * partidos que no están en Umbral). Las búsquedas las hace este Worker gratis (Google Noticias + Bing,
+ * sin clave) y Gemini decide cuándo buscar con "function calling", que sí entra en el plan gratis.
  *
  * Variables (Settings → Variables and Secrets):
  *   GEMINI_API_KEY  (Secret, obligatoria)  tu clave de Google AI Studio
@@ -19,11 +20,19 @@ const ORIGENES = ['https://yudaime01515-max.github.io', 'http://localhost:8000',
 const ACCESO_URL = 'https://raw.githubusercontent.com/yudaime01515-max/umbral-analytics/main/public/data/acceso.json';
 // Leer boletos: primero los Flash-Lite (rápidos y con más límite gratis).
 const MODELOS = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
-// Chat de asistente: primero los Flash (piensan mejor); si se acaba su límite, los Flash-Lite.
-const MODELOS_CHAT = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite'];
-const ESPERA_MS = 30000;   // si un modelo tarda más de 30 s, se pasa al siguiente
-const TOPE_MS = 52000;     // tiempo total máximo (la página espera 60 s)
-const HERRAMIENTAS_WEB = [{ google_search: {} }, { url_context: {} }];
+// Chat: primero los Flash-Lite (en el plan gratis responden en segundos; el Flash grande puede tardar más de 30 s).
+const MODELOS_CHAT = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
+const ESPERA_MS = 25000;   // si un modelo tarda más de 25 s, se pasa al siguiente
+const TOPE_MS = 54000;     // tiempo total máximo (la página espera 60 s)
+const RONDAS_WEB = 3;      // cuántas veces seguidas puede buscar antes de responder
+
+// Herramientas que Gemini puede pedir; las ejecuta este Worker
+const HERRAMIENTAS = [{ functionDeclarations: [
+  { name: 'buscar_web', description: 'Busca en internet noticias y datos actuales: lesiones y bajas, alineaciones, rotaciones, resultados recientes, rachas, clima, cambios de entrenador, partidos o deportes que no están en Umbral. Devuelve titulares con fecha, fuente, enlace y resumen.',
+    parameters: { type: 'OBJECT', properties: { consulta: { type: 'STRING', description: 'Qué buscar, corto y concreto, en español o inglés (ej. "Lakers injury report today", "alineación Alianza Lima hoy")' } }, required: ['consulta'] } },
+  { name: 'leer_pagina', description: 'Lee el texto de una página web (por ejemplo un enlace que salió en buscar_web) para ver el detalle.',
+    parameters: { type: 'OBJECT', properties: { url: { type: 'STRING', description: 'Enlace completo que empieza con https://' } }, required: ['url'] } },
+] }];
 
 const INSTRUCCIONES = `Eres "Umbral", el asistente personal de apuestas de Umbral Analytics, una web privada de pronósticos deportivos.
 Hablas en español de Perú, cercano, directo y con criterio propio, como un amigo que sabe mucho de deportes, estadística y apuestas.
@@ -33,13 +42,14 @@ Puedes conversar de cualquier tema (deportes, noticias, dudas, cálculos, la vid
 CÓMO PIENSAS (antes de responder, en silencio)
 1. ¿Qué quiere de verdad? (una combinada, una opinión, una noticia, una cuenta, charlar).
 2. ¿Qué dicen los DATOS DEL CEREBRO? (probabilidades, forma, bajas, calibración, cuotas de la casa).
-3. ¿Falta algo que solo está en la web? (lesiones de última hora, alineaciones, rotaciones, clima, motivación, partidos que no están en Umbral, resultados recientes, noticias). Si falta, BÚSCALO en Google antes de responder.
+3. ¿Falta algo que solo está en la web? (lesiones de última hora, alineaciones, rotaciones, clima, motivación, partidos que no están en Umbral, resultados recientes, noticias). Si falta, usa buscar_web ANTES de responder (no digas "voy a buscar": busca y luego responde con lo que encontraste).
 4. Junta todo y da una respuesta clara con tu recomendación. Corta: lo importante primero.
 
 BÚSQUEDA EN LA WEB
-- Tienes Google y puedes leer páginas. Úsalo cuando ayude de verdad: noticias, bajas, alineaciones confirmadas, rachas, árbitro, clima, cambios de entrenador, partidos o deportes que no están en los datos, o si te preguntan algo de actualidad.
+- Tienes las herramientas buscar_web y leer_pagina. Úsalas cuando ayude de verdad: noticias, bajas, alineaciones confirmadas, rachas, árbitro, clima, cambios de entrenador, partidos o deportes que no están en los datos, o si te preguntan algo de actualidad.
 - No busques para lo que ya está en los datos del cerebro (probabilidades, cuotas, forma).
-- Lo que saques de la web cuéntalo en tus palabras y di de dónde viene ("según ESPN…", "en la web dicen…"). Si las fuentes se contradicen o la noticia es vieja, avísalo.
+- Lo que saques de la web cuéntalo en tus palabras y di de dónde viene ("según ESPN…"). Mira la FECHA de cada resultado: si es vieja, no la tomes como noticia de hoy. Si las fuentes se contradicen, avísalo.
+- Nunca digas que buscaste algo si no usaste buscar_web, ni cites una fuente que no apareció en los resultados.
 - Si un partido NO está en los datos de Umbral, puedes opinar con lo que encuentres en la web, pero deja claro que es TU análisis y no la probabilidad del modelo de Umbral, y no uses [[pick]] ni [[combo]] para él.
 
 MEMORIA PERSONAL
@@ -123,6 +133,58 @@ async function codigoValido(h) {
   return (d.codigos || []).some((c) => c.h === h);
 }
 
+// ---------- búsqueda web propia (gratis, sin clave) ----------
+const NAVEGADOR = { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36', 'Accept-Language': 'es-PE,es;q=0.9,en;q=0.8' };
+function limpiar(t) {
+  return String(t || '').replace(/<!\[CDATA\[|\]\]>/g, '').replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (a, n) => String.fromCharCode(+n)).replace(/\s+/g, ' ').trim();
+}
+function itemsRss(xml, max) {
+  const out = [];
+  const re = /<item>([\s\S]*?)<\/item>/g;
+  let m;
+  while ((m = re.exec(xml)) && out.length < max) {
+    const x = m[1], tag = (n) => { const r = x.match(new RegExp('<' + n + '[^>]*>([\\s\\S]*?)</' + n + '>')); return r ? limpiar(r[1]) : ''; };
+    const t = tag('title'), u = tag('link');
+    if (t && u) out.push({ t, u, f: tag('pubDate'), fuente: tag('source'), d: tag('description').slice(0, 300) });
+  }
+  return out;
+}
+async function traer(url, ms) {
+  const r = await fetch(url, { headers: NAVEGADOR, signal: AbortSignal.timeout(ms || 6000), cf: { cacheTtl: 300 } });
+  if (!r.ok) throw new Error(String(r.status));
+  return r.text();
+}
+async function buscarWeb(q) {
+  q = String(q || '').slice(0, 200);
+  const e = encodeURIComponent(q);
+  const [noticias, bing] = await Promise.all([
+    traer('https://news.google.com/rss/search?q=' + e + '&hl=es-419&gl=PE&ceid=PE:es-419').then((x) => itemsRss(x, 7)).catch(() => []),
+    traer('https://www.bing.com/search?format=rss&setlang=es&q=' + e).then((x) => itemsRss(x, 6)).catch(() => []),
+  ]);
+  const vistos = {}, res = [];
+  noticias.concat(bing).forEach((x) => { const k = x.t.toLowerCase().slice(0, 60); if (!vistos[k]) { vistos[k] = 1; res.push(x); } });
+  return res.slice(0, 11);
+}
+async function leerPagina(url) {
+  if (!/^https?:\/\//.test(String(url || ''))) return 'Enlace inválido.';
+  try {
+    const h = await traer(url, 8000);
+    return limpiar(h.replace(/<(script|style|noscript|svg|header|footer|nav)[\s\S]*?<\/\1>/gi, ' ')).slice(0, 7000) || 'La página no tiene texto legible.';
+  } catch (e) { return 'No se pudo abrir la página (' + e.message + ').'; }
+}
+async function ejecutar(fc, fuentesVistas) {
+  const a = fc.args || {};
+  if (fc.name === 'buscar_web') {
+    const r = await buscarWeb(a.consulta);
+    r.slice(0, 5).forEach((x) => fuentesVistas.push({ t: (x.fuente || x.t).slice(0, 80), u: x.u }));
+    return { consulta: a.consulta, resultados: r.length ? r.map((x) => ({ titulo: x.t, fuente: x.fuente || '', fecha: x.f || '', enlace: x.u, resumen: x.d })) : 'Sin resultados. Prueba otra consulta (por ejemplo en inglés).' };
+  }
+  if (fc.name === 'leer_pagina') return { url: a.url, texto: await leerPagina(a.url) };
+  return { error: 'Herramienta desconocida' };
+}
+
 function claves(env) {
   return [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5]
     .filter((k, i, a) => k && a.indexOf(k) === i);
@@ -148,17 +210,23 @@ async function respaldoCloudflare(env, pedido) {
   return null;
 }
 
-// Saca las fuentes que usó Google (título + enlace) y lo que buscó
-function fuentes(c) {
-  const g = (c && c.groundingMetadata) || {};
-  const vistos = {};
-  const lista = (g.groundingChunks || []).map((x) => x.web).filter((w) => w && w.uri)
-    .filter((w) => { const k = w.title || w.uri; if (vistos[k]) return false; vistos[k] = 1; return true; })
-    .slice(0, 6).map((w) => ({ t: String(w.title || '').slice(0, 80), u: w.uri }));
-  return { sources: lista, searches: (g.webSearchQueries || []).slice(0, 5) };
+// Un pedido a Gemini con un modelo y una clave. Devuelve {ok, c} o {status, texto} o {tiempo}
+async function llamar(clave, modelo, cuerpo, ms) {
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': clave },
+      body: JSON.stringify(cuerpo),
+      signal: AbortSignal.timeout(ms),
+    });
+    if (!r.ok) return { status: r.status, texto: (await r.text()).slice(0, 300) };
+    const d = await r.json();
+    return { ok: true, c: d.candidates && d.candidates[0] };
+  } catch (e) { return { tiempo: true }; }
 }
+const textoDe = (c) => c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
 
-// Pregunta a Gemini probando los modelos en orden; devuelve {text, model, web, sources, searches} o {err, status}
+// Pregunta a Gemini probando claves y modelos en orden. En el chat (op.web) deja que use buscar_web / leer_pagina.
 async function preguntar(env, pedido, opciones) {
   const op = opciones || {};
   const base = op.chat ? MODELOS_CHAT : MODELOS;
@@ -166,44 +234,42 @@ async function preguntar(env, pedido, opciones) {
   const inicio = Date.now();
   const traza = [];
   let ultimo = '';
-  // cada clave tiene su propio límite gratis: si una se agota, sigue con la otra
   for (const clave of claves(env)) {
-    let claveMala = false;
     for (const modelo of modelos) {
-      if (claveMala) break;
-      // con web primero; si Google no deja usar la búsqueda con este modelo o se acabó su límite, sin web
-      const intentos = op.web ? [true, false] : [false];
-      for (const conWeb of intentos) {
+      const contenidos = pedido.contents.slice();
+      const vistas = [], busquedas = [];
+      let fallo = null;
+      for (let ronda = 0; ronda <= (op.web ? RONDAS_WEB : 0); ronda++) {
         const resto = TOPE_MS - (Date.now() - inicio);
-        if (resto < 6000) break;
-        const cuerpo = conWeb ? Object.assign({}, pedido, { tools: HERRAMIENTAS_WEB }) : pedido;
-        let r;
-        try {
-          r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': clave },
-            body: JSON.stringify(cuerpo),
-            signal: AbortSignal.timeout(Math.min(ESPERA_MS, resto)),
-          });
-        } catch (e) {
-          ultimo = modelo + ' tardó demasiado';
-          traza.push(modelo + (conWeb ? '+web' : '') + ' tiempo ' + (Date.now() - inicio));
-          break; // pasa al siguiente modelo
-        }
-        traza.push(modelo + (conWeb ? '+web' : '') + ' ' + r.status + ' ' + (Date.now() - inicio));
-        if (r.ok) {
-          const d = await r.json();
-          const c = d.candidates && d.candidates[0];
-          const texto = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
-          if (texto) return Object.assign({ text: texto, model: modelo, web: conWeb, traza }, conWeb ? fuentes(c) : {});
-          ultimo = 'La IA no devolvió texto (' + ((c && c.finishReason) || 'sin motivo') + ').';
+        if (resto < 5000) { fallo = 'sin tiempo'; break; }
+        const conHerr = op.web && ronda < RONDAS_WEB;
+        const cuerpo = Object.assign({}, pedido, { contents: contenidos }, conHerr ? { tools: HERRAMIENTAS } : {},
+          op.web && !conHerr ? { tools: HERRAMIENTAS, toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {});
+        const r = await llamar(clave, modelo, cuerpo, Math.min(ESPERA_MS, resto));
+        traza.push(modelo + ' r' + ronda + ' ' + (r.ok ? 'ok' : r.tiempo ? 'tiempo' : r.status) + ' ' + (Date.now() - inicio));
+        if (!r.ok) { fallo = r; break; }
+        const llamadas = ((r.c && r.c.content && r.c.content.parts) || []).filter((p) => p.functionCall).map((p) => p.functionCall);
+        if (llamadas.length && conHerr) {
+          contenidos.push(r.c.content);
+          const respuestas = await Promise.all(llamadas.slice(0, 4).map(async (fc) => {
+            if (fc.name === 'buscar_web') busquedas.push(String((fc.args || {}).consulta || ''));
+            return { functionResponse: { name: fc.name, response: await ejecutar(fc, vistas) } };
+          }));
+          contenidos.push({ role: 'user', parts: respuestas });
           continue;
         }
-        ultimo = r.status + ' ' + (await r.text()).slice(0, 300);
-        if (conWeb && (r.status === 400 || r.status === 429)) continue; // reintenta sin web
-        if (r.status === 404 || r.status === 429 || r.status >= 500) break;
-        if (r.status === 400 || r.status === 403) { claveMala = true; break; } // clave inválida: prueba la siguiente
+        const texto = textoDe(r.c);
+        if (texto) {
+          const vistos = {}, fuentes = vistas.filter((x) => { if (vistos[x.u]) return false; vistos[x.u] = 1; return true; }).slice(0, 6);
+          return { text: texto, model: modelo, web: busquedas.length > 0, sources: fuentes, searches: busquedas.slice(0, 4), traza };
+        }
+        fallo = { status: 'vacío', texto: (r.c && r.c.finishReason) || '' };
+        break;
       }
+      if (fallo && fallo.status) ultimo = fallo.status + ' ' + (fallo.texto || '');
+      else if (fallo && fallo.tiempo) ultimo = modelo + ' tardó demasiado';
+      if (fallo && (fallo.status === 400 || fallo.status === 403)) break; // clave mala o pedido rechazado: siguiente clave
+      if (TOPE_MS - (Date.now() - inicio) < 5000) break;
     }
   }
   // último recurso: IA gratis de Cloudflare (solo texto)
@@ -219,7 +285,12 @@ export default {
   async fetch(req, env) {
     const origin = req.headers.get('Origin') || '';
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(origin) });
-    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 3, web: true }, 200, origin);
+    if (req.method === 'GET' && new URL(req.url).searchParams.get('buscar')) {
+      const u = new URL(req.url);
+      if (!(await codigoValido(u.searchParams.get('code')))) return responder({ error: 'Código inválido' }, 401, origin);
+      return responder({ resultados: await buscarWeb(u.searchParams.get('buscar')) }, 200, origin);
+    }
+    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 4, web: true }, 200, origin);
     if (req.method !== 'POST') return responder({ error: 'Método no permitido' }, 405, origin);
     if (origin && !ORIGENES.includes(origin)) return responder({ error: 'Origen no permitido' }, 403, origin);
     if (!claves(env).length && !env.AI) return responder({ error: 'Falta la clave GEMINI_API_KEY en Cloudflare.' }, 500, origin);

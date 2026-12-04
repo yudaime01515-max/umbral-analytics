@@ -43,6 +43,7 @@ Si lo haces tú: en `public/index.html` busca `var CHAT_API='';` y pon el enlace
 
 ## Versión 3: casi sin límites
 
+- **Búsqueda web propia:** el Worker busca en Google Noticias y Bing (gratis, sin clave) cuando Gemini lo pide. La búsqueda integrada de Google ya no entra en el plan gratis.
 - **Varias claves de Gemini:** crea más claves en https://aistudio.google.com/apikey, cada una en un **proyecto nuevo** (Create API key → Create project). Guárdalas en Cloudflare como Secret con los nombres `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, `GEMINI_API_KEY_4`, `GEMINI_API_KEY_5`. Cuando una clave llega a su límite, el chat pasa sola a la siguiente.
 - **Respaldo de Cloudflare:** Worker → Settings → Bindings → Add → **Workers AI**, nombre de variable `AI`. Si Google no responde, contesta la IA gratis de Cloudflare (sin web ni imágenes).
-- Comprobar: el enlace del Worker debe decir `"version":3`, cuántas `claves` tiene y `"respaldo":true`.
+- Comprobar: el enlace del Worker debe decir `"version":4`, cuántas `claves` tiene y `"respaldo":true`.
