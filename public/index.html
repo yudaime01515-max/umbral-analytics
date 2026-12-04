@@ -2447,6 +2447,7 @@ function chExtras(box,d,mem){
     h+='<div class="ch-src"><span>🔎 Busqué en la web'+(d.searches&&d.searches.length?': '+esc(d.searches.slice(0,2).join(' · ')):'')+'</span>'+
       d.sources.map(function(x){return '<a href="'+esc(x.u)+'" target="_blank" rel="noopener noreferrer">'+esc(x.t||'fuente')+'</a>';}).join('')+'</div>';
   }
+  if(d&&d.respaldo)h+='<div class="ch-memo">⚡ Google estaba al límite: te respondí con la IA de respaldo (sin buscar en la web).</div>';
   if(mem&&(mem.added.length||mem.removed)){
     h+='<div class="ch-memo">'+(mem.added.length?'🧠 <b>Anotado:</b> '+esc(mem.added.join(' · ')):'')+(mem.removed?(mem.added.length?' · ':'')+'🧹 Olvidé '+mem.removed+' '+(mem.removed===1?'cosa':'cosas'):'')+'</div>';
   }

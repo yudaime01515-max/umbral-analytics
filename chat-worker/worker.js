@@ -9,6 +9,9 @@
  *
  * Variables (Settings → Variables and Secrets):
  *   GEMINI_API_KEY  (Secret, obligatoria)  tu clave de Google AI Studio
+ *   GEMINI_API_KEY_2 … GEMINI_API_KEY_5 (Secret, opcionales) más claves, cada una de OTRO proyecto de Google:
+ *                   cuando una se queda sin límite gratis, se usa la siguiente.
+ *   AI              (Binding de Workers AI, opcional) respaldo gratis de Cloudflare si Google no responde.
  *   MODEL           (Text, opcional)       por ejemplo gemini-2.5-flash. Si no la pones, usa el Flash más nuevo.
  */
 
@@ -120,6 +123,30 @@ async function codigoValido(h) {
   return (d.codigos || []).some((c) => c.h === h);
 }
 
+function claves(env) {
+  return [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5]
+    .filter((k, i, a) => k && a.indexOf(k) === i);
+}
+
+// Respaldo: la IA gratis de Cloudflare (Workers AI). Sin web ni imágenes, pero no deja al usuario sin respuesta.
+const MODELOS_CF = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3.3-70b-instruct-fp8-fast'];
+async function respaldoCloudflare(env, pedido) {
+  if (!env.AI) return null;
+  const sistema = ((pedido.systemInstruction && pedido.systemInstruction.parts) || []).map((p) => p.text || '').join('\n');
+  const mensajes = [{ role: 'system', content: sistema.slice(0, 90000) }].concat((pedido.contents || []).map((c) => ({
+    role: c.role === 'model' ? 'assistant' : 'user',
+    content: (c.parts || []).map((p) => p.text || (p.inlineData ? '[imagen adjunta que no puedes ver]' : '')).join(' '),
+  })));
+  for (const modelo of [env.AI_MODEL, ...MODELOS_CF].filter(Boolean)) {
+    try {
+      const r = await env.AI.run(modelo, { messages: mensajes, max_tokens: 2500, temperature: 0.5 });
+      const t = r && (r.response || (r.choices && r.choices[0] && r.choices[0].message && r.choices[0].message.content));
+      if (t && typeof t === 'string') return { text: t, model: modelo.replace('@cf/', ''), web: false };
+    } catch (e) { /* prueba el siguiente */ }
+  }
+  return null;
+}
+
 // Saca las fuentes que usó Google (título + enlace) y lo que buscó
 function fuentes(c) {
   const g = (c && c.groundingMetadata) || {};
@@ -137,38 +164,48 @@ async function preguntar(env, pedido, opciones) {
   const modelos = [env.MODEL, ...base].filter((m, i, a) => m && a.indexOf(m) === i);
   const inicio = Date.now();
   let ultimo = '';
-  for (const modelo of modelos) {
-    // con web primero; si Google no deja usar la búsqueda con este modelo o se acabó su límite, sin web
-    const intentos = op.web ? [true, false] : [false];
-    for (const conWeb of intentos) {
-      const resto = TOPE_MS - (Date.now() - inicio);
-      if (resto < 6000) break;
-      const cuerpo = conWeb ? Object.assign({}, pedido, { tools: HERRAMIENTAS_WEB }) : pedido;
-      let r;
-      try {
-        r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-          body: JSON.stringify(cuerpo),
-          signal: AbortSignal.timeout(Math.min(ESPERA_MS, resto)),
-        });
-      } catch (e) {
-        ultimo = modelo + ' tardó demasiado';
-        break; // pasa al siguiente modelo
+  // cada clave tiene su propio límite gratis: si una se agota, sigue con la otra
+  for (const clave of claves(env)) {
+    let claveMala = false;
+    for (const modelo of modelos) {
+      if (claveMala) break;
+      // con web primero; si Google no deja usar la búsqueda con este modelo o se acabó su límite, sin web
+      const intentos = op.web ? [true, false] : [false];
+      for (const conWeb of intentos) {
+        const resto = TOPE_MS - (Date.now() - inicio);
+        if (resto < 6000) break;
+        const cuerpo = conWeb ? Object.assign({}, pedido, { tools: HERRAMIENTAS_WEB }) : pedido;
+        let r;
+        try {
+          r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-goog-api-key': clave },
+            body: JSON.stringify(cuerpo),
+            signal: AbortSignal.timeout(Math.min(ESPERA_MS, resto)),
+          });
+        } catch (e) {
+          ultimo = modelo + ' tardó demasiado';
+          break; // pasa al siguiente modelo
+        }
+        if (r.ok) {
+          const d = await r.json();
+          const c = d.candidates && d.candidates[0];
+          const texto = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
+          if (texto) return Object.assign({ text: texto, model: modelo, web: conWeb }, conWeb ? fuentes(c) : {});
+          ultimo = 'La IA no devolvió texto (' + ((c && c.finishReason) || 'sin motivo') + ').';
+          continue;
+        }
+        ultimo = r.status + ' ' + (await r.text()).slice(0, 300);
+        if (conWeb && (r.status === 400 || r.status === 429)) continue; // reintenta sin web
+        if (r.status === 404 || r.status === 429 || r.status >= 500) break;
+        if (r.status === 400 || r.status === 403) { claveMala = true; break; } // clave inválida: prueba la siguiente
       }
-      if (r.ok) {
-        const d = await r.json();
-        const c = d.candidates && d.candidates[0];
-        const texto = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
-        if (texto) return Object.assign({ text: texto, model: modelo, web: conWeb }, conWeb ? fuentes(c) : {});
-        ultimo = 'La IA no devolvió texto (' + ((c && c.finishReason) || 'sin motivo') + ').';
-        continue;
-      }
-      ultimo = r.status + ' ' + (await r.text()).slice(0, 300);
-      if (conWeb && (r.status === 400 || r.status === 429)) continue; // reintenta sin web
-      if (r.status === 404 || r.status === 429 || r.status >= 500) break;
-      if (r.status === 400 || r.status === 403) return { status: 502, err: { error: 'Google rechazó el pedido. Revisa tu clave GEMINI_API_KEY.', detalle: ultimo } };
     }
+  }
+  // último recurso: IA gratis de Cloudflare (solo texto)
+  if (!op.soloGoogle) {
+    const cf = await respaldoCloudflare(env, pedido);
+    if (cf) return Object.assign(cf, { respaldo: true });
   }
   const limite = /429|RESOURCE_EXHAUSTED/.test(ultimo);
   return { status: limite ? 429 : 502, err: { error: limite ? 'Se acabó el límite gratis de la IA por ahora. Prueba en un rato.' : 'La IA no respondió.', detalle: ultimo, limite } };
@@ -178,10 +215,10 @@ export default {
   async fetch(req, env) {
     const origin = req.headers.get('Origin') || '';
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(origin) });
-    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, version: 2, web: true }, 200, origin);
+    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 3, web: true }, 200, origin);
     if (req.method !== 'POST') return responder({ error: 'Método no permitido' }, 405, origin);
     if (origin && !ORIGENES.includes(origin)) return responder({ error: 'Origen no permitido' }, 403, origin);
-    if (!env.GEMINI_API_KEY) return responder({ error: 'Falta la clave GEMINI_API_KEY en Cloudflare.' }, 500, origin);
+    if (!claves(env).length && !env.AI) return responder({ error: 'Falta la clave GEMINI_API_KEY en Cloudflare.' }, 500, origin);
 
     let body;
     try { body = await req.json(); } catch (e) { return responder({ error: 'Pedido inválido' }, 400, origin); }
@@ -197,7 +234,7 @@ export default {
         systemInstruction: { parts: [{ text: LEER_IMAGEN }] },
         contents: [{ role: 'user', parts: [{ inlineData: { mimeType: img.mime, data: img.data } }, { text: 'Lee esta imagen y devuelve el JSON.' }] }],
         generationConfig: { temperature: 0, maxOutputTokens: 2048, responseMimeType: 'application/json' },
-      });
+      }, { soloGoogle: true });
       if (!res.text) return responder(res.err, res.status, origin);
       let out = null;
       try { out = JSON.parse(res.text.replace(/^```(?:json)?|```$/g, '').trim()); } catch (e) { out = null; }
@@ -230,7 +267,7 @@ export default {
     };
 
     const res = await preguntar(env, pedido, { chat: true, web: body.web !== false });
-    if (res.text) return responder({ text: res.text, model: res.model, web: res.web, sources: res.sources || [], searches: res.searches || [] }, 200, origin);
+    if (res.text) return responder({ text: res.text, model: res.model, web: res.web, respaldo: !!res.respaldo, sources: res.sources || [], searches: res.searches || [] }, 200, origin);
     return responder(res.err, res.status, origin);
   },
 };

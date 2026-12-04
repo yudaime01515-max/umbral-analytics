@@ -40,3 +40,9 @@ Si lo haces tú: en `public/index.html` busca `var CHAT_API='';` y pon el enlace
 - Para activarla hay que **volver a pegar** `chat-worker/worker.js` en Cloudflare (Edit code → borrar todo → pegar → Deploy). La clave no cambia.
 - Comprobar: abre el enlace del Worker; debe decir `"version":2`.
 - Si el plan gratis de Google no deja buscar en ese momento, responde igual sin la web.
+
+## Versión 3: casi sin límites
+
+- **Varias claves de Gemini:** crea más claves en https://aistudio.google.com/apikey, cada una en un **proyecto nuevo** (Create API key → Create project). Guárdalas en Cloudflare como Secret con los nombres `GEMINI_API_KEY_2`, `GEMINI_API_KEY_3`, `GEMINI_API_KEY_4`, `GEMINI_API_KEY_5`. Cuando una clave llega a su límite, el chat pasa sola a la siguiente.
+- **Respaldo de Cloudflare:** Worker → Settings → Bindings → Add → **Workers AI**, nombre de variable `AI`. Si Google no responde, contesta la IA gratis de Cloudflare (sin web ni imágenes).
+- Comprobar: el enlace del Worker debe decir `"version":3`, cuántas `claves` tiene y `"respaldo":true`.
