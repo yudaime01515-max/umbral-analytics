@@ -873,6 +873,12 @@ body.ch-open .ch-panel{display:flex}
 .ch-m.b li{margin:2px 0}
 .ch-m.b p{margin:0 0 6px}.ch-m.b p:last-child{margin:0}
 .ch-m.err{border-color:rgba(248,113,113,.5);color:#FCA5A5}
+.ch-src{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px;padding-top:7px;border-top:1px dashed var(--line);font-size:12px;color:var(--muted)}
+.ch-src span{width:100%}
+.ch-src a{background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:2px 9px;color:var(--text);text-decoration:none;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ch-src a:hover{border-color:var(--accent);color:var(--accent)}
+.ch-memo{margin-top:7px;font-size:12px;color:var(--muted)}
+.ch-memo b{color:var(--accent);font-weight:600}
 .ch-typing{display:inline-flex;gap:4px;padding:4px 2px}
 .ch-typing i{width:7px;height:7px;border-radius:50%;background:var(--muted);animation:chDot 1.2s infinite}
 .ch-typing i:nth-child(2){animation-delay:.15s}.ch-typing i:nth-child(3){animation-delay:.3s}
@@ -925,10 +931,10 @@ body.slip-on .ch-fab{right:auto;left:18px}
 .ch-foot{color:var(--muted);font-size:11px;text-align:center;padding:0 12px 10px}
 </style>
 <button class="ch-fab" id="chFab" type="button" aria-controls="chPanel" aria-expanded="false"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>Pregúntale a Umbral</button>
-<section class="ch-panel" id="chPanel" role="dialog" aria-label="Chat con el cerebro de Umbral">
+<section class="ch-panel" id="chPanel" role="dialog" aria-label="Chat con Umbral, tu asistente de apuestas">
   <div class="ch-head">
     <div class="ch-av" aria-hidden="true">U</div>
-    <div class="ch-title"><b>Cerebro de Umbral</b><span id="chStatus"><i></i>Usa los pronósticos de hoy</span></div>
+    <div class="ch-title"><b>Umbral · tu asistente</b><span id="chStatus"><i></i>Usa los pronósticos de hoy</span></div>
     <button class="ch-x" id="chClear" type="button" title="Borrar conversación" aria-label="Borrar conversación"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>
     <button class="ch-x" id="chClose" type="button" aria-label="Cerrar chat"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
   </div>
@@ -940,6 +946,8 @@ body.slip-on .ch-fab{right:auto;left:18px}
     <button type="button">Combinada de esports</button>
     <button type="button">NBA de hoy</button>
     <button type="button">Combinada de cuota alta</button>
+    <button type="button">¿Hay bajas o noticias importantes hoy?</button>
+    <button type="button">¿Qué recuerdas de mí?</button>
   </div>
   <div class="ch-prev" id="chPrev"><img id="chPrevImg" alt="Imagen adjunta"><span>Imagen lista. Escribe tu pregunta o envíala así.</span><button type="button" id="chPrevX" aria-label="Quitar imagen">×</button></div>
   <form class="ch-form" id="chForm">
@@ -2418,11 +2426,42 @@ function chLocal(text){
   return 'En modo básico entiendo cosas como:\n- "hazme una combinada de 3 de fútbol"\n- "¿qué le meto ahora en vivo?"\n- "lo más seguro de NBA"\n- el nombre de un equipo'+(ex?', por ejemplo "'+ex.home+'"':'')+'\nCuando la IA esté conectada podrás preguntarme lo que quieras.';
 }
 
+/* --- memoria personal: lo que el asistente anota del usuario (solo en este navegador) --- */
+function chMemGet(){try{var m=JSON.parse(localStorage.getItem('umbral_memoria')||'[]');return Array.isArray(m)?m:[];}catch(e){return [];}}
+function chMemSet(m){try{localStorage.setItem('umbral_memoria',JSON.stringify(m.slice(-60)));}catch(e){}}
+// lee las marcas [[recordar:...]] y [[olvidar:...]] de la respuesta, las aplica y las quita del texto
+function chMemApply(t){
+  var mem=chMemGet(),added=[],removed=0;
+  t=String(t||'').replace(/\[\[(recordar|olvidar):([^\]]+)\]\]\s*/g,function(all,k,b){
+    b=b.replace(/\s+/g,' ').trim();if(!b)return '';
+    if(k==='recordar'){var nb=chNorm(b);if(!mem.some(function(x){return chNorm(x)===nb;})){mem.push(b);added.push(b);}}
+    else if(/^tod[oa]s?$/i.test(b)){removed+=mem.length;mem=[];}
+    else{var q=chNorm(b),n=mem.length;mem=mem.filter(function(x){return chNorm(x).indexOf(q)<0&&q.indexOf(chNorm(x))<0;});removed+=n-mem.length;}
+    return '';});
+  if(added.length||removed)chMemSet(mem);
+  return {text:t.trim(),added:added,removed:removed};
+}
+function chExtras(box,d,mem){
+  var h='';
+  if(d&&d.sources&&d.sources.length){
+    h+='<div class="ch-src"><span>🔎 Busqué en la web'+(d.searches&&d.searches.length?': '+esc(d.searches.slice(0,2).join(' · ')):'')+'</span>'+
+      d.sources.map(function(x){return '<a href="'+esc(x.u)+'" target="_blank" rel="noopener noreferrer">'+esc(x.t||'fuente')+'</a>';}).join('')+'</div>';
+  }
+  if(mem&&(mem.added.length||mem.removed)){
+    h+='<div class="ch-memo">'+(mem.added.length?'🧠 <b>Anotado:</b> '+esc(mem.added.join(' · ')):'')+(mem.removed?(mem.added.length?' · ':'')+'🧹 Olvidé '+mem.removed+' '+(mem.removed===1?'cosa':'cosas'):'')+'</div>';
+  }
+  if(h)box.insertAdjacentHTML('beforeend',h);
+}
+// muestra la respuesta de la IA con sus fuentes y lo que anotó
+function chBot(d){var m=chMemApply(d.text),box=chAdd('bot',m.text||'Listo.');chExtras(box,d,m);CH_MSGS.push({role:'bot',text:m.text||'Listo.'});return box;}
+function chBody(o){o.memoria=chMemGet();o.web=true;return o;}
+
 /* --- enviar --- */
-function chStatus(){var el=document.getElementById('chStatus');el.innerHTML=CHAT_API?'<i></i>IA conectada · usa los datos del cerebro':'<i class="off"></i>Modo básico · falta conectar la IA';}
+function chStatus(){var el=document.getElementById('chStatus');el.innerHTML=CHAT_API?'<i></i>IA conectada · busca en la web y te recuerda':'<i class="off"></i>Modo básico · falta conectar la IA';}
 function chWelcome(){
   var n=DATA?DATA.matches.filter(function(f){return liveState(f)!=='done';}).length:0,lv=DATA?DATA.matches.filter(function(f){return liveState(f)==='live';}).length:0;
-  chAdd('bot','¡Hola! Soy el cerebro de Umbral. '+(DATA?'Tengo **'+n+' partidos** analizados'+(lv?' y **'+lv+' en vivo**':'')+'.':'')+' Pídeme una combinada, lo más seguro del día o qué meterle ahora en vivo.'+(CHAT_API?'':'\n*Por ahora estoy en modo básico: entiendo órdenes simples.*'));
+  var mem=chMemGet().length;
+  chAdd('bot','¡Hola! Soy **Umbral**, tu asistente de apuestas. '+(DATA?'Tengo **'+n+' partidos** analizados'+(lv?' y **'+lv+' en vivo**':'')+'.':'')+(CHAT_API?' Además puedo **buscar en la web** bajas, alineaciones y noticias de último momento'+(mem?', y me acuerdo de lo que me has contado':'')+'.':'')+' Pídeme una combinada, lo más sólido del día, qué meterle en vivo o pregúntame lo que quieras.'+(CHAT_API?(mem?'':'\n*Tip: cuéntame en qué casa apuestas y cuánto es tu unidad, y lo tendré en cuenta.*'):'\n*Por ahora estoy en modo básico: entiendo órdenes simples.*'));
 }
 function chAsk(text){
   text=String(text||'').trim();var img=CH_IMG;
@@ -2436,14 +2475,14 @@ function chAsk(text){
   if(!CHAT_API){var r=chLocal(text);chAdd('bot',r);CH_MSGS.push({role:'bot',text:r});return;}
   CH_BUSY=true;chSend.disabled=true;
   if(img){chAskImg(text,img);return;}
-  var wait=document.createElement('div');wait.className='ch-m b';wait.innerHTML='<span class="ch-typing" aria-label="Pensando"><i></i><i></i><i></i></span>';chLog.appendChild(wait);chLog.scrollTop=chLog.scrollHeight;
+  var wait=document.createElement('div');wait.className='ch-m b';wait.innerHTML='<span class="ch-typing" aria-label="Pensando"><i></i><i></i><i></i></span> <span style="color:var(--muted);font-size:13px">Pensando y buscando…</span>';chLog.appendChild(wait);chLog.scrollTop=chLog.scrollHeight;
   var code='';try{code=localStorage.getItem('umbral_acceso')||'';}catch(e){}
   var ctl=window.AbortController?new AbortController():null,timer=setTimeout(function(){if(ctl)ctl.abort();},60000);
-  fetch(CHAT_API,{method:'POST',headers:{'Content-Type':'application/json'},signal:ctl?ctl.signal:undefined,body:JSON.stringify({code:code,messages:CH_MSGS.slice(-12),context:chContext(text,!!img),image:img?{mime:img.mime,data:img.data}:undefined})})
+  fetch(CHAT_API,{method:'POST',headers:{'Content-Type':'application/json'},signal:ctl?ctl.signal:undefined,body:JSON.stringify(chBody({code:code,messages:CH_MSGS.slice(-16),context:chContext(text,!!img),image:img?{mime:img.mime,data:img.data}:undefined}))})
     .then(function(r){return r.json().catch(function(){return {error:'Respuesta rara del servidor ('+r.status+').'};});})
     .then(function(d){
       wait.remove();
-      if(d&&d.text){chAdd('bot',d.text);CH_MSGS.push({role:'bot',text:d.text});return;}
+      if(d&&d.text){chBot(d);return;}
       throw new Error((d&&d.error)||'La IA no respondió.');
     })
     .catch(function(e){
@@ -2468,9 +2507,9 @@ function chAskImg(text,img){
     var summary=chSlipText(S);CH_MSGS.push({role:'bot',text:summary});
     var names=S.legs.map(function(l){return l.f?l.f.home+' '+l.f.away:'';}).join(' ');
     var w2=document.createElement('div');w2.className='ch-m b';w2.innerHTML='<span class="ch-typing" aria-label="Pensando"><i></i><i></i><i></i></span>';chLog.appendChild(w2);chLog.scrollTop=chLog.scrollHeight;
-    var msgs=CH_MSGS.slice(-12).concat([{role:'user',text:'Dame tu opinión de mi boleto en pocas líneas: '+text}]);
-    return post({code:code,messages:msgs,context:summary+'\n\n'+chContext(text+' '+names,false)},45000).then(function(r){
-      w2.remove();if(r&&r.text){chAdd('bot',r.text);CH_MSGS.push({role:'bot',text:r.text});}
+    var msgs=CH_MSGS.slice(-16).concat([{role:'user',text:'Dame tu opinión de mi boleto en pocas líneas: '+text}]);
+    return post(chBody({code:code,messages:msgs,context:summary+'\n\n'+chContext(text+' '+names,false)}),55000).then(function(r){
+      w2.remove();if(r&&r.text){chBot(r);}
     },function(){w2.remove();});
   }).catch(function(e){
     if(wait.parentNode)wait.remove();

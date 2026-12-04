@@ -32,3 +32,11 @@ Si lo haces tú: en `public/index.html` busca `var CHAT_API='';` y pon el enlace
 - El chat solo responde a quien tenga un código válido de `data/acceso.json`. Si borras a alguien, deja de poder usar la IA.
 - Si se acaba el límite gratis de Gemini del día, el chat sigue funcionando en modo básico y avisa.
 - Para usar otro modelo, agrega en Cloudflare una variable de texto `MODEL` (por ejemplo `gemini-2.5-flash`).
+
+## Versión 2: asistente personal con búsqueda en la web
+
+- El chat ahora puede **buscar en Google y leer páginas** (bajas, alineaciones, noticias, clima, partidos que no están en Umbral). Debajo de la respuesta salen las fuentes que usó.
+- Tiene **memoria personal**: anota lo que le cuentas (casa, unidad, apuestas que hiciste) y lo guarda en tu navegador. Dile "olvida todo" para borrarla.
+- Para activarla hay que **volver a pegar** `chat-worker/worker.js` en Cloudflare (Edit code → borrar todo → pegar → Deploy). La clave no cambia.
+- Comprobar: abre el enlace del Worker; debe decir `"version":2`.
+- Si el plan gratis de Google no deja buscar en ese momento, responde igual sin la web.

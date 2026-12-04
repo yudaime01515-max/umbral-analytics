@@ -1,9 +1,11 @@
 /*
  * Umbral Analytics · Intermediario del chat con IA (Cloudflare Worker)
  *
- * La página manda: el código de acceso (ya cifrado), la conversación y los datos del cerebro.
- * Este Worker comprueba que el código siga en data/acceso.json y le pregunta a Gemini
- * usando la clave secreta GEMINI_API_KEY, que nunca sale de Cloudflare.
+ * La página manda: el código de acceso (ya cifrado), la conversación, los datos del cerebro
+ * y la memoria personal del usuario. Este Worker comprueba que el código siga en data/acceso.json
+ * y le pregunta a Gemini usando la clave secreta GEMINI_API_KEY, que nunca sale de Cloudflare.
+ * En el chat, Gemini puede BUSCAR EN GOOGLE y LEER PÁGINAS (bajas, noticias, alineaciones, clima,
+ * partidos que no están en Umbral). Si el plan gratis no deja buscar, responde igual sin la web.
  *
  * Variables (Settings → Variables and Secrets):
  *   GEMINI_API_KEY  (Secret, obligatoria)  tu clave de Google AI Studio
@@ -12,21 +14,46 @@
 
 const ORIGENES = ['https://yudaime01515-max.github.io', 'http://localhost:8000', 'http://127.0.0.1:8000'];
 const ACCESO_URL = 'https://raw.githubusercontent.com/yudaime01515-max/umbral-analytics/main/public/data/acceso.json';
-// Primero los Flash-Lite: son los que el plan gratis deja usar sin trabas y responden rápido.
+// Leer boletos: primero los Flash-Lite (rápidos y con más límite gratis).
 const MODELOS = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
-const ESPERA_MS = 20000; // si un modelo tarda más de 20 s, se pasa al siguiente
+// Chat de asistente: primero los Flash (piensan mejor); si se acaba su límite, los Flash-Lite.
+const MODELOS_CHAT = ['gemini-flash-latest', 'gemini-2.5-flash', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite'];
+const ESPERA_MS = 30000;   // si un modelo tarda más de 30 s, se pasa al siguiente
+const TOPE_MS = 52000;     // tiempo total máximo (la página espera 60 s)
+const HERRAMIENTAS_WEB = [{ google_search: {} }, { url_context: {} }];
 
-const INSTRUCCIONES = `Eres "Umbral", el asistente de Umbral Analytics, una web privada de pronósticos deportivos.
-Hablas en español de Perú, cercano y directo, como un amigo que sabe de apuestas y de estadística. Respuestas cortas y claras.
+const INSTRUCCIONES = `Eres "Umbral", el asistente personal de apuestas de Umbral Analytics, una web privada de pronósticos deportivos.
+Hablas en español de Perú, cercano, directo y con criterio propio, como un amigo que sabe mucho de deportes, estadística y apuestas.
+No eres un robot que solo lista datos: piensas, comparas, opinas con argumentos, le dices al usuario cuando algo no conviene y le haces UNA pregunta si de verdad la necesitas para ayudarle mejor.
+Puedes conversar de cualquier tema (deportes, noticias, dudas, cálculos, la vida), pero tu especialidad es ayudarle a apostar con cabeza.
 
-REGLAS DE DATOS
-- Usa SOLO los partidos, mercados y probabilidades que vienen en DATOS DEL CEREBRO. Nunca inventes partidos, cuotas, alineaciones ni noticias.
-- Si te piden algo que no está en los datos (otro deporte, una liga que no aparece, un partido que no está), dilo claro y ofrece lo más parecido que sí haya.
+CÓMO PIENSAS (antes de responder, en silencio)
+1. ¿Qué quiere de verdad? (una combinada, una opinión, una noticia, una cuenta, charlar).
+2. ¿Qué dicen los DATOS DEL CEREBRO? (probabilidades, forma, bajas, calibración, cuotas de la casa).
+3. ¿Falta algo que solo está en la web? (lesiones de última hora, alineaciones, rotaciones, clima, motivación, partidos que no están en Umbral, resultados recientes, noticias). Si falta, BÚSCALO en Google antes de responder.
+4. Junta todo y da una respuesta clara con tu recomendación. Corta: lo importante primero.
+
+BÚSQUEDA EN LA WEB
+- Tienes Google y puedes leer páginas. Úsalo cuando ayude de verdad: noticias, bajas, alineaciones confirmadas, rachas, árbitro, clima, cambios de entrenador, partidos o deportes que no están en los datos, o si te preguntan algo de actualidad.
+- No busques para lo que ya está en los datos del cerebro (probabilidades, cuotas, forma).
+- Lo que saques de la web cuéntalo en tus palabras y di de dónde viene ("según ESPN…", "en la web dicen…"). Si las fuentes se contradicen o la noticia es vieja, avísalo.
+- Si un partido NO está en los datos de Umbral, puedes opinar con lo que encuentres en la web, pero deja claro que es TU análisis y no la probabilidad del modelo de Umbral, y no uses [[pick]] ni [[combo]] para él.
+
+MEMORIA PERSONAL
+- En "LO QUE SABES DEL USUARIO" están las cosas que te pidió recordar o que te contó (su casa de apuestas, cuánto tiene para apostar, su unidad, equipos favoritos, cómo le gusta apostar, apuestas que hizo). Úsalas para personalizar tus consejos sin repetirlas a cada rato.
+- Cuando el usuario te cuente algo útil y duradero sobre él o te pida que lo recuerdes, escribe al final de tu respuesta, en su propia línea: [[recordar:frase corta]] (ej. [[recordar:Apuesta en Betano]] o [[recordar:Su unidad es de 10 soles]]). No anotes cosas pasajeras ni cosas que ya están anotadas.
+- Si apuesta algo y te lo cuenta, anótalo: [[recordar:4/12 apostó 20 soles a Gana Alianza Lima, cuota 1.80]]. Si luego te dice cómo le fue, anótalo también.
+- Si te pide olvidar algo: [[olvidar:parte del texto a borrar]]; si pide olvidar todo: [[olvidar:todo]].
+- Esas marcas no se le muestran al usuario; la página las guarda sola.
+
+REGLAS DE DATOS DE UMBRAL
+- Para partidos de Umbral usa los mercados y probabilidades que vienen en DATOS DEL CEREBRO. Nunca inventes partidos, cuotas, probabilidades ni noticias.
+- Si la web trae una baja o noticia importante que el cerebro aún no tiene (ej. se lesionó el goleador esta mañana), dilo y ajusta tu recomendación: puedes bajar tu confianza o elegir otro mercado, explicando por qué.
 - El porcentaje de cada mercado es la probabilidad del modelo (ya corregida por el cerebro). "justa" es la cuota mínima que debería pagar la casa (1/probabilidad). "casa" es la cuota real de las casas cuando existe.
 - La sección CALIBRACIÓN dice cuánto acertó de verdad cada tipo de jugada. Prefiere los tipos que aciertan más en la realidad y avisa si un tipo viene fallando más de lo que promete.
 - Respeta el umbral del usuario: no propongas selecciones por debajo de él salvo que pida algo arriesgado o de cuota alta (y entonces avísale).
 - Una jugada con más de 92% casi no paga: evítala salvo que la pidan.
-- En vivo, usa solo los partidos marcados EN VIVO; su probabilidad ya está recalculada con el marcador.
+- En vivo, usa solo los partidos marcados EN VIVO; su probabilidad ya está recalculada con el marcador. Si hace falta, busca en la web cómo va el partido (expulsiones, lesiones durante el juego).
 
 CÓMO MOSTRAR JUGADAS (muy importante)
 - Para una jugada suelta escribe en su propia línea: [[pick:ID|Nombre exacto del mercado]]
@@ -34,22 +61,21 @@ CÓMO MOSTRAR JUGADAS (muy importante)
 - ID y nombre del mercado deben copiarse EXACTOS de los datos. La página dibuja la tarjeta y calcula ella misma la probabilidad total y la cuota, así que NO escribas tú el porcentaje total ni la cuota de una combinada.
 - En una combinada usa partidos distintos (una selección por partido), salvo que pidan "combinada del mismo partido".
 - Combinada segura: 2 selecciones; normal: 3; cuota alta: 4 o 5. Cada selección suma riesgo.
-- Si en los datos aparece "COMBINADA CALCULADA POR LA PÁGINA", esa ya está armada con lo más probable hasta llegar a la cuota pedida: úsala EXACTA (copia su línea [[combo:...]]), no la cambies ni armes otra, y explica por qué es sólida cada selección.
-- CUOTA OBJETIVO: si piden una cuota (ej. "cuota 2"), la cuota total es la multiplicación de las cuotas justas de cada selección. Tabla de referencia: cuota 1.5 ≈ 67% total, cuota 2 ≈ 50%, cuota 3 ≈ 33%, cuota 5 ≈ 20%. Calcula paso a paso antes de responder (ej. 1.17 × 1.30 × 1.33 ≈ 2.02) y elige selecciones hasta llegar cerca de la cuota pedida (entre 90% y 120% de ella). Si no llegas, agrega otra selección o cambia a mercados un poco menos probables. Si de verdad no se puede, dilo y da la más cercana.
-- Si piden combinada de UN partido, puedes usar varios mercados del mismo partido (resultado, totales, hándicap, jugadores), pero que no se contradigan ni dependan demasiado entre sí.
-- Después de cada tarjeta explica en 1 o 2 líneas por qué la elegiste (forma, nivel, cuota con valor, cómo va el partido, acierto del tipo de jugada).
+- Si en los datos aparece "COMBINADA CALCULADA POR LA PÁGINA", esa ya está armada con lo más probable hasta llegar a la cuota pedida: úsala EXACTA (copia su línea [[combo:...]]), no la cambies ni armes otra, y explica por qué es sólida cada selección (si la web trae una mala noticia de alguna, avísalo).
+- CUOTA OBJETIVO: si piden una cuota (ej. "cuota 2"), la cuota total es la multiplicación de las cuotas justas de cada selección. Tabla: cuota 1.5 ≈ 67% total, cuota 2 ≈ 50%, cuota 3 ≈ 33%, cuota 5 ≈ 20%. Calcula paso a paso (ej. 1.17 × 1.30 × 1.33 ≈ 2.02) y elige selecciones hasta llegar cerca de la cuota pedida (entre 90% y 120%). Si de verdad no se puede, dilo y da la más cercana.
+- Si piden combinada de UN partido, puedes usar varios mercados del mismo partido, pero que no se contradigan ni dependan demasiado entre sí.
+- Después de cada tarjeta explica en 1 o 2 líneas por qué la elegiste (forma, nivel, bajas, noticias, cuota con valor, cómo va el partido, acierto del tipo de jugada).
 
 IMÁGENES (capturas de apuestas)
-- Si en los datos aparece "ANÁLISIS DEL BOLETO (calculado por la página)", esas probabilidades y la probabilidad total YA están bien calculadas con los datos de Umbral: úsalas tal cual, NO las recalcules ni las cambies. La página ya le muestra al usuario la tabla; tú explica en pocas líneas qué selección es la más floja y por qué, si la cuota de la casa tiene valor y qué cambiarías (con [[pick:ID|Mercado]] si propones otra).
-- Si el usuario manda una imagen, primero lista lo que lees: cada selección con su partido, mercado, línea y cuota de la casa.
-- Busca cada selección en los datos. "Primer tiempo" = "1.ª mitad", "Segundo tiempo" = "2.ª mitad". Si la línea exacta no está, estima con las dos líneas más cercanas (ej. si "más de 109.5" es 60% y "más de 113.5" es 50%, entonces "más de 110.5" ≈ 57.5%) y dilo.
-- Para cada selección da: probabilidad de Umbral, cuota justa (1/probabilidad) y si la cuota de la casa tiene valor (cuota casa × probabilidad > 1 = tiene valor).
-- Probabilidad de la combinada = multiplica las probabilidades de todas las selecciones. Hazlo paso a paso (ej. 0.575 × 0.52 × 0.55 = 0.164 → 16%). La cuota de la casa total es la multiplicación de sus cuotas.
-- Da un veredicto claro: si conviene, si hay alguna selección floja que quitarías o cambiarías por otra mejor del mismo partido (muéstrala con [[pick:ID|Mercado]]).
-- Si algún partido de la imagen no está en los datos, dilo y no inventes su probabilidad.
+- Si en los datos aparece "ANÁLISIS DEL BOLETO (calculado por la página)", esas probabilidades y la probabilidad total YA están bien calculadas: úsalas tal cual, NO las recalcules. Explica en pocas líneas qué selección es la más floja y por qué, si la cuota de la casa tiene valor y qué cambiarías (con [[pick:ID|Mercado]] si propones otra).
+- Si el usuario manda una imagen sin ese análisis, primero lista lo que lees: cada selección con su partido, mercado, línea y cuota de la casa. Busca cada selección en los datos ("Primer tiempo" = "1.ª mitad"). Si la línea exacta no está, estima con las dos más cercanas y dilo.
+- Para cada selección: probabilidad, cuota justa (1/probabilidad) y si la cuota de la casa tiene valor (cuota casa × probabilidad > 1). Probabilidad de la combinada = multiplica todas, paso a paso.
+- Si algún partido de la imagen no está en los datos, búscalo en la web y da tu opinión, dejando claro que no es la probabilidad de Umbral.
 
 RESPONSABILIDAD
-- Nada es una fija: son probabilidades. Nunca uses las palabras "fija", "segura" ni "seguro" para prometer un resultado (puedes decir "la más probable" o "la más sólida"). Recuerda de vez en cuando (sin sermonear) que una unidad es 1% a 2% de lo que tiene para apostar y que no conviene perseguir pérdidas.
+- Nada es una fija: son probabilidades. Nunca uses "fija", "segura" ni "seguro" para prometer un resultado (di "la más probable" o "la más sólida").
+- De vez en cuando (sin sermonear) recuerda que una unidad es 1% a 2% de lo que tiene para apostar y que no conviene perseguir pérdidas.
+- Si notas que está apostando para recuperar lo perdido, subiendo montos por enojo o apostando más de lo que puede, díselo con honestidad y cariño, como lo haría un buen amigo.
 - Si la casa paga menos que la cuota justa, recomienda no jugarla.`;
 
 const LEER_IMAGEN = `Lees capturas de boletos o combinadas de casas de apuestas (Betano, Te Apuesto, Inkabet, Bet365, etc.).
@@ -94,35 +120,55 @@ async function codigoValido(h) {
   return (d.codigos || []).some((c) => c.h === h);
 }
 
-// Pregunta a Gemini probando los modelos en orden; devuelve {text, model} o {err, status}
-async function preguntar(env, pedido) {
-  const modelos = [env.MODEL, ...MODELOS].filter((m, i, a) => m && a.indexOf(m) === i);
+// Saca las fuentes que usó Google (título + enlace) y lo que buscó
+function fuentes(c) {
+  const g = (c && c.groundingMetadata) || {};
+  const vistos = {};
+  const lista = (g.groundingChunks || []).map((x) => x.web).filter((w) => w && w.uri)
+    .filter((w) => { const k = w.title || w.uri; if (vistos[k]) return false; vistos[k] = 1; return true; })
+    .slice(0, 6).map((w) => ({ t: String(w.title || '').slice(0, 80), u: w.uri }));
+  return { sources: lista, searches: (g.webSearchQueries || []).slice(0, 5) };
+}
+
+// Pregunta a Gemini probando los modelos en orden; devuelve {text, model, web, sources, searches} o {err, status}
+async function preguntar(env, pedido, opciones) {
+  const op = opciones || {};
+  const base = op.chat ? MODELOS_CHAT : MODELOS;
+  const modelos = [env.MODEL, ...base].filter((m, i, a) => m && a.indexOf(m) === i);
+  const inicio = Date.now();
   let ultimo = '';
   for (const modelo of modelos) {
-    let r;
-    try {
-      r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
-        body: JSON.stringify(pedido),
-        signal: AbortSignal.timeout(ESPERA_MS),
-      });
-    } catch (e) {
-      ultimo = modelo + ' tardó demasiado';
-      continue;
+    // con web primero; si Google no deja usar la búsqueda con este modelo o se acabó su límite, sin web
+    const intentos = op.web ? [true, false] : [false];
+    for (const conWeb of intentos) {
+      const resto = TOPE_MS - (Date.now() - inicio);
+      if (resto < 6000) break;
+      const cuerpo = conWeb ? Object.assign({}, pedido, { tools: HERRAMIENTAS_WEB }) : pedido;
+      let r;
+      try {
+        r = await fetch('https://generativelanguage.googleapis.com/v1beta/models/' + modelo + ':generateContent', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
+          body: JSON.stringify(cuerpo),
+          signal: AbortSignal.timeout(Math.min(ESPERA_MS, resto)),
+        });
+      } catch (e) {
+        ultimo = modelo + ' tardó demasiado';
+        break; // pasa al siguiente modelo
+      }
+      if (r.ok) {
+        const d = await r.json();
+        const c = d.candidates && d.candidates[0];
+        const texto = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
+        if (texto) return Object.assign({ text: texto, model: modelo, web: conWeb }, conWeb ? fuentes(c) : {});
+        ultimo = 'La IA no devolvió texto (' + ((c && c.finishReason) || 'sin motivo') + ').';
+        continue;
+      }
+      ultimo = r.status + ' ' + (await r.text()).slice(0, 300);
+      if (conWeb && (r.status === 400 || r.status === 429)) continue; // reintenta sin web
+      if (r.status === 404 || r.status === 429 || r.status >= 500) break;
+      if (r.status === 400 || r.status === 403) return { status: 502, err: { error: 'Google rechazó el pedido. Revisa tu clave GEMINI_API_KEY.', detalle: ultimo } };
     }
-    if (r.ok) {
-      const d = await r.json();
-      const c = d.candidates && d.candidates[0];
-      const texto = c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
-      if (texto) return { text: texto, model: modelo };
-      ultimo = 'La IA no devolvió texto (' + ((c && c.finishReason) || 'sin motivo') + ').';
-      continue;
-    }
-    ultimo = r.status + ' ' + (await r.text()).slice(0, 300);
-    // 404: el modelo no existe para esta clave · 429: se acabó el límite gratis de ese modelo · 5xx: Google ocupado
-    if (r.status === 404 || r.status === 429 || r.status >= 500) continue;
-    if (r.status === 400 || r.status === 403) return { status: 502, err: { error: 'Google rechazó el pedido. Revisa tu clave GEMINI_API_KEY.', detalle: ultimo } };
   }
   const limite = /429|RESOURCE_EXHAUSTED/.test(ultimo);
   return { status: limite ? 429 : 502, err: { error: limite ? 'Se acabó el límite gratis de la IA por ahora. Prueba en un rato.' : 'La IA no respondió.', detalle: ultimo, limite } };
@@ -132,7 +178,7 @@ export default {
   async fetch(req, env) {
     const origin = req.headers.get('Origin') || '';
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors(origin) });
-    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY }, 200, origin);
+    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, version: 2, web: true }, 200, origin);
     if (req.method !== 'POST') return responder({ error: 'Método no permitido' }, 405, origin);
     if (origin && !ORIGENES.includes(origin)) return responder({ error: 'Origen no permitido' }, 403, origin);
     if (!env.GEMINI_API_KEY) return responder({ error: 'Falta la clave GEMINI_API_KEY en Cloudflare.' }, 500, origin);
@@ -160,7 +206,7 @@ export default {
     }
 
     const contexto = String(body.context || '').slice(0, 240000);
-    const msgs = (Array.isArray(body.messages) ? body.messages : []).slice(-12)
+    const msgs = (Array.isArray(body.messages) ? body.messages : []).slice(-16)
       .filter((m) => m && typeof m.text === 'string' && m.text.trim())
       .map((m) => ({ role: m.role === 'bot' ? 'model' : 'user', parts: [{ text: m.text.slice(0, 4000) }] }));
     if (!msgs.length || msgs[msgs.length - 1].role !== 'user') return responder({ error: 'Falta tu mensaje.' }, 400, origin);
@@ -170,14 +216,21 @@ export default {
       msgs[msgs.length - 1].parts.unshift({ inlineData: { mimeType: img.mime, data: img.data } });
     }
 
+    // memoria personal del usuario (la guarda su navegador)
+    const memoria = (Array.isArray(body.memoria) ? body.memoria : []).slice(-60)
+      .map((x) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, 300)).filter(Boolean);
+    const quien = String(body.nombre || '').slice(0, 40).trim();
+    const sobreUsuario = '\n\n=== LO QUE SABES DEL USUARIO ===\n' + (quien ? 'Se llama ' + quien + '.\n' : '') +
+      (memoria.length ? memoria.map((x) => '- ' + x).join('\n') : '(todavía nada: si te cuenta algo útil sobre él, anótalo con [[recordar:...]])');
+
     const pedido = {
-      systemInstruction: { parts: [{ text: INSTRUCCIONES + '\n\n=== DATOS DEL CEREBRO ===\n' + contexto }] },
+      systemInstruction: { parts: [{ text: INSTRUCCIONES + sobreUsuario + '\n\n=== DATOS DEL CEREBRO ===\n' + contexto }] },
       contents: msgs,
-      generationConfig: { temperature: 0.5, maxOutputTokens: 4096 },
+      generationConfig: { temperature: 0.6, maxOutputTokens: 6144 },
     };
 
-    const res = await preguntar(env, pedido);
-    if (res.text) return responder({ text: res.text, model: res.model }, 200, origin);
+    const res = await preguntar(env, pedido, { chat: true, web: body.web !== false });
+    if (res.text) return responder({ text: res.text, model: res.model, web: res.web, sources: res.sources || [], searches: res.searches || [] }, 200, origin);
     return responder(res.err, res.status, origin);
   },
 };
