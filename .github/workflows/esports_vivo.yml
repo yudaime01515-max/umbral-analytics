@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  actions: write   # para volver a lanzarse sola al terminar
 
 concurrency:
   group: esports-vivo
@@ -15,6 +16,7 @@ concurrency:
 jobs:
   vivo:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     env:
       PANDASCORE_KEY: ${{ secrets.PANDASCORE_KEY }}
       UMBRAL_DATA_DIR: public/data
@@ -25,13 +27,17 @@ jobs:
         run: |
           git config user.name "umbral-bot"
           git config user.email "umbral-bot@users.noreply.github.com"
-          # GitHub lanza esta tarea cada ~35 min en la práctica, así que cada vez se queda
-          # revisando el marcador cada 2 minutos y medio durante 33 minutos.
-          fin=$((SECONDS+1980))
+          # GitHub casi no respeta el horario, así que cada ejecución se queda ~5 h 40 min
+          # revisando el marcador cada 2 minutos y medio (cada 10 min si no hay nada en juego)
+          # y al final se vuelve a lanzar sola. Para apagarlo: cancelar en la pestaña Actions.
+          fin=$((SECONDS+20400))
           while :; do
             git fetch -q origin main && git reset -q --hard origin/main
             out=$(php esports_live.php); echo "$out"
-            case "$out" in *"Sin partidas"*|*"Nada que hacer"*) exit 0;; esac
+            case "$out" in *"Sin partidas"*|*"Nada que hacer"*)
+              [ $SECONDS -ge $fin ] && break
+              sleep 600; continue;;
+            esac
             if ! git diff --quiet -- public/data; then
               git add public/data
               git commit -q -m "Esports en vivo"
@@ -40,3 +46,9 @@ jobs:
             [ $SECONDS -ge $fin ] && break
             sleep 150
           done
+
+      - name: Volver a lanzarse
+        if: ${{ !cancelled() }}   # si lo cancelas a mano, no se relanza
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run esports_vivo.yml -R "$GITHUB_REPOSITORY" --ref main

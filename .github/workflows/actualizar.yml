@@ -7,18 +7,24 @@ on:
 
 permissions:
   contents: write
+  actions: write   # para volver a lanzarse sola al terminar
 
 concurrency:
   group: actualizar
   cancel-in-progress: false
 
+# GitHub casi no respeta el horario (en la práctica la lanzaba cada 3 a 10 horas).
+# Por eso cada ejecución se queda ~5 h 40 min actualizando cada 30 minutos y,
+# antes de terminar, se vuelve a lanzar sola. El horario de arriba queda solo de respaldo.
+# Para apagarlo: pestaña Actions → cancelar la ejecución en curso (al cancelarla no se relanza).
 jobs:
   actualizar:
     runs-on: ubuntu-latest
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
 
-      - name: Calcular pronósticos y cerrar resultados
+      - name: Actualizar cada 30 minutos durante casi 6 horas
         env:
           API_SPORTS_KEY: ${{ secrets.API_SPORTS_KEY }}
           FOOTBALL_DATA_KEY: ${{ secrets.FOOTBALL_DATA_KEY }}
@@ -28,24 +34,33 @@ jobs:
           UMBRAL_CACHE_DIR: /tmp/umbral-cache
           LIGAS_MAX_DAYS: "150"
         run: |
-          php update.php
-          echo "----- registro -----"
-          cat /tmp/umbral-cache/update.log || true
-
-      - name: Guardar los datos nuevos
-        run: |
           git config user.name "umbral-bot"
           git config user.email "umbral-bot@users.noreply.github.com"
-          # Guarda lo que calculó, trae lo último de GitHub y pone encima SOLO los datos calculados.
-          # acceso.json (los códigos) nunca se toca desde aquí.
-          rm -rf /tmp/nuevos && cp -r public/data /tmp/nuevos && rm -f /tmp/nuevos/acceso.json
-          for i in 1 2 3; do
-            git fetch -q origin main
-            git reset -q --hard origin/main
-            cp -r /tmp/nuevos/. public/data/
-            git add public/data
-            git commit -q -m "Actualizar pronósticos" || { echo "Sin cambios"; exit 0; }
-            git push -q origin HEAD:main && exit 0
-            echo "Otro guardado se cruzó, reintento $i"; sleep 5
+          fin=$((SECONDS+20400))   # 5 h 40 min
+          while :; do
+            vuelta=$SECONDS
+            # parte de lo último que hay en GitHub (esports en vivo también guarda datos)
+            git fetch -q origin main && git reset -q --hard origin/main
+            php update.php || echo "update.php falló en esta vuelta; se reintenta en la próxima"
+            echo "----- registro -----"; tail -40 /tmp/umbral-cache/update.log || true
+            # Guarda lo que calculó, trae lo último de GitHub y pone encima SOLO los datos calculados.
+            # acceso.json (los códigos) nunca se toca desde aquí.
+            rm -rf /tmp/nuevos && cp -r public/data /tmp/nuevos && rm -f /tmp/nuevos/acceso.json
+            for i in 1 2 3; do
+              git fetch -q origin main
+              git reset -q --hard origin/main
+              cp -r /tmp/nuevos/. public/data/
+              git add public/data
+              git commit -q -m "Actualizar pronósticos" || { echo "Sin cambios"; break; }
+              git push -q origin HEAD:main && break
+              echo "Otro guardado se cruzó, reintento $i"; sleep 5
+            done
+            [ $SECONDS -ge $fin ] && break
+            espera=$((1800-(SECONDS-vuelta))); [ $espera -gt 0 ] && sleep $espera
           done
-          exit 1
+
+      - name: Volver a lanzarse
+        if: ${{ !cancelled() }}   # si lo cancelas a mano, no se relanza
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run actualizar.yml -R "$GITHUB_REPOSITORY" --ref main
