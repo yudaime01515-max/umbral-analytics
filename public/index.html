@@ -2185,7 +2185,7 @@ function chContext(userText,withImg){
   L.push('\nPARTIDOS (ID · hora · deporte · liga · partido · estado · mercados con su probabilidad, cuota justa y cuota de la casa si existe):');
   var count=0;
   keep.forEach(function(f){
-    if(count>=((withImg?130:220)+Object.keys(named).length))return;
+    if(count>=((withImg?90:110)+Object.keys(named).length))return;
     var big=!!named[f.id]||withImg,lim=named[f.id]?24:6,per={},out=[];
     var list=mkOf(f).filter(function(m){return m.p>=(withImg?0.3:big?0.5:0.58)&&m.p<0.97;}).sort(function(a,b){return b.p-a.p;});
     if(withImg){

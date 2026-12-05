@@ -24,7 +24,8 @@ const MODELOS = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-fl
 const MODELOS_CHAT = ['gemini-flash-lite-latest', 'gemini-2.5-flash-lite', 'gemini-flash-latest', 'gemini-2.5-flash'];
 const ESPERA_MS = 25000;   // si un modelo tarda más de 25 s, se pasa al siguiente
 const TOPE_MS = 54000;     // tiempo total máximo (la página espera 60 s)
-const RONDAS_WEB = 3;      // cuántas veces seguidas puede buscar antes de responder
+const RONDAS_WEB = 2;      // cuántas veces seguidas puede buscar antes de responder (cada vuelta gasta límite)
+const MAX_CONTEXTO = 90000; // caracteres de datos del cerebro por pregunta: más gasta el límite por minuto de Google
 
 // Herramientas que Gemini puede pedir; las ejecuta este Worker
 const HERRAMIENTAS = [{ functionDeclarations: [
@@ -165,13 +166,13 @@ async function buscarWeb(q) {
   ]);
   const vistos = {}, res = [];
   noticias.concat(bing).forEach((x) => { const k = x.t.toLowerCase().slice(0, 60); if (!vistos[k]) { vistos[k] = 1; res.push(x); } });
-  return res.slice(0, 11);
+  return res.slice(0, 8);
 }
 async function leerPagina(url) {
   if (!/^https?:\/\//.test(String(url || ''))) return 'Enlace inválido.';
   try {
     const h = await traer(url, 8000);
-    return limpiar(h.replace(/<(script|style|noscript|svg|header|footer|nav)[\s\S]*?<\/\1>/gi, ' ')).slice(0, 7000) || 'La página no tiene texto legible.';
+    return limpiar(h.replace(/<(script|style|noscript|svg|header|footer|nav)[\s\S]*?<\/\1>/gi, ' ')).slice(0, 4000) || 'La página no tiene texto legible.';
   } catch (e) { return 'No se pudo abrir la página (' + e.message + ').'; }
 }
 async function ejecutar(fc, fuentesVistas) {
@@ -179,15 +180,18 @@ async function ejecutar(fc, fuentesVistas) {
   if (fc.name === 'buscar_web') {
     const r = await buscarWeb(a.consulta);
     r.slice(0, 5).forEach((x) => fuentesVistas.push({ t: (x.fuente || x.t).slice(0, 80), u: x.u }));
-    return { consulta: a.consulta, resultados: r.length ? r.map((x) => ({ titulo: x.t, fuente: x.fuente || '', fecha: x.f || '', enlace: x.u, resumen: x.d })) : 'Sin resultados. Prueba otra consulta (por ejemplo en inglés).' };
+    return { consulta: a.consulta, resultados: r.length ? r.map((x) => ({ titulo: x.t, fuente: x.fuente || '', fecha: x.f || '', enlace: x.u, resumen: (x.d || '').slice(0, 200) })) : 'Sin resultados. Prueba otra consulta (por ejemplo en inglés).' };
   }
   if (fc.name === 'leer_pagina') return { url: a.url, texto: await leerPagina(a.url) };
   return { error: 'Herramienta desconocida' };
 }
 
 function claves(env) {
-  return [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5]
+  const todas = [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3, env.GEMINI_API_KEY_4, env.GEMINI_API_KEY_5]
     .filter((k, i, a) => k && a.indexOf(k) === i);
+  // se reparte la carga: cada pregunta empieza por una clave distinta
+  const i = Math.floor(Math.random() * (todas.length || 1));
+  return todas.slice(i).concat(todas.slice(0, i));
 }
 
 // Respaldo: la IA gratis de Cloudflare (Workers AI). Sin web ni imágenes, pero no deja al usuario sin respuesta.
@@ -196,7 +200,7 @@ async function respaldoCloudflare(env, pedido) {
   if (!env.AI) return null;
   const sistema = ((pedido.systemInstruction && pedido.systemInstruction.parts) || []).map((p) => p.text || '').join('\n');
   const aviso = 'IMPORTANTE: en este momento NO tienes acceso a internet. No digas que buscaste en la web ni cites ESPN u otras fuentes; usa solo los DATOS DEL CEREBRO y avisa que no pudiste revisar noticias de último momento. Las jugadas se escriben EXACTAMENTE así: [[pick:ID|Mercado]] o [[combo:ID|Mercado;ID|Mercado]].\n\n';
-  const mensajes = [{ role: 'system', content: aviso + sistema.slice(0, 90000) }].concat((pedido.contents || []).map((c) => ({
+  const mensajes = [{ role: 'system', content: aviso + sistema.slice(0, 40000) }].concat((pedido.contents || []).map((c) => ({
     role: c.role === 'model' ? 'assistant' : 'user',
     content: (c.parts || []).map((p) => p.text || (p.inlineData ? '[imagen adjunta que no puedes ver]' : '')).join(' '),
   })));
@@ -290,7 +294,7 @@ export default {
       if (!(await codigoValido(u.searchParams.get('code')))) return responder({ error: 'Código inválido' }, 401, origin);
       return responder({ resultados: await buscarWeb(u.searchParams.get('buscar')) }, 200, origin);
     }
-    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 4, web: true }, 200, origin);
+    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 5, web: true }, 200, origin);
     if (req.method !== 'POST') return responder({ error: 'Método no permitido' }, 405, origin);
     if (origin && !ORIGENES.includes(origin)) return responder({ error: 'Origen no permitido' }, 403, origin);
     if (!claves(env).length && !env.AI) return responder({ error: 'Falta la clave GEMINI_API_KEY en Cloudflare.' }, 500, origin);
@@ -317,7 +321,7 @@ export default {
       return responder({ selecciones: out.selecciones.slice(0, 20), cuota_total: out.cuota_total || null, model: res.model }, 200, origin);
     }
 
-    const contexto = String(body.context || '').slice(0, 240000);
+    const contexto = String(body.context || '').slice(0, MAX_CONTEXTO);
     const msgs = (Array.isArray(body.messages) ? body.messages : []).slice(-16)
       .filter((m) => m && typeof m.text === 'string' && m.text.trim())
       .map((m) => ({ role: m.role === 'bot' ? 'model' : 'user', parts: [{ text: m.text.slice(0, 4000) }] }));
