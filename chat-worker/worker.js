@@ -199,7 +199,7 @@ const MODELOS_CF = ['@cf/meta/llama-4-scout-17b-16e-instruct', '@cf/meta/llama-3
 async function respaldoCloudflare(env, pedido) {
   if (!env.AI) return null;
   const sistema = ((pedido.systemInstruction && pedido.systemInstruction.parts) || []).map((p) => p.text || '').join('\n');
-  const aviso = 'IMPORTANTE: en este momento NO tienes acceso a internet. No digas que buscaste en la web ni cites ESPN u otras fuentes; usa solo los DATOS DEL CEREBRO y avisa que no pudiste revisar noticias de último momento. Las jugadas se escriben EXACTAMENTE así: [[pick:ID|Mercado]] o [[combo:ID|Mercado;ID|Mercado]].\n\n';
+  const aviso = 'IMPORTANTE: ahora NO puedes buscar en internet. Si arriba hay RESULTADOS DE BÚSQUEDA YA HECHOS, úsalos y cita solo esas fuentes; si no hay, no digas que buscaste ni cites fuentes, y avisa que no pudiste revisar noticias de último momento. Usa [[recordar:...]] solo si el usuario te cuenta algo duradero sobre él. Las jugadas se escriben EXACTAMENTE así: [[pick:ID|Mercado]] o [[combo:ID|Mercado;ID|Mercado]].\n\n';
   const mensajes = [{ role: 'system', content: aviso + sistema.slice(0, 40000) }].concat((pedido.contents || []).map((c) => ({
     role: c.role === 'model' ? 'assistant' : 'user',
     content: (c.parts || []).map((p) => p.text || (p.inlineData ? '[imagen adjunta que no puedes ver]' : '')).join(' '),
@@ -231,6 +231,7 @@ async function llamar(clave, modelo, cuerpo, ms) {
 const textoDe = (c) => c && c.content && (c.content.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('');
 
 // Pregunta a Gemini probando claves y modelos en orden. En el chat (op.web) deja que use buscar_web / leer_pagina.
+// Si una clave o un modelo se traba a mitad de camino, el siguiente sigue con lo que ya se buscó.
 async function preguntar(env, pedido, opciones) {
   const op = opciones || {};
   const base = op.chat ? MODELOS_CHAT : MODELOS;
@@ -238,28 +239,35 @@ async function preguntar(env, pedido, opciones) {
   const inicio = Date.now();
   const traza = [];
   let ultimo = '';
+  const contenidos = pedido.contents.slice();
+  const vistas = [], busquedas = [];
+  let ronda = 0;
   for (const clave of claves(env)) {
+    let claveMala = false;
     for (const modelo of modelos) {
-      const contenidos = pedido.contents.slice();
-      const vistas = [], busquedas = [];
-      let fallo = null;
-      for (let ronda = 0; ronda <= (op.web ? RONDAS_WEB : 0); ronda++) {
+      if (claveMala || TOPE_MS - (Date.now() - inicio) < 5000) break;
+      while (ronda <= (op.web ? RONDAS_WEB : 0)) {
         const resto = TOPE_MS - (Date.now() - inicio);
-        if (resto < 5000) { fallo = 'sin tiempo'; break; }
+        if (resto < 5000) break;
         const conHerr = op.web && ronda < RONDAS_WEB;
         const cuerpo = Object.assign({}, pedido, { contents: contenidos }, conHerr ? { tools: HERRAMIENTAS } : {},
           op.web && !conHerr ? { tools: HERRAMIENTAS, toolConfig: { functionCallingConfig: { mode: 'NONE' } } } : {});
         const r = await llamar(clave, modelo, cuerpo, Math.min(ESPERA_MS, resto));
         traza.push(modelo + ' r' + ronda + ' ' + (r.ok ? 'ok' : r.tiempo ? 'tiempo' : r.status) + ' ' + (Date.now() - inicio));
-        if (!r.ok) { fallo = r; break; }
+        if (!r.ok) {
+          ultimo = r.tiempo ? modelo + ' tardó demasiado' : r.status + ' ' + (r.texto || '');
+          if (r.status === 403 || /API_KEY_INVALID|API key not valid/.test(r.texto || '')) claveMala = true;
+          break; // siguiente modelo (o siguiente clave), sin perder lo ya buscado
+        }
         const llamadas = ((r.c && r.c.content && r.c.content.parts) || []).filter((p) => p.functionCall).map((p) => p.functionCall);
         if (llamadas.length && conHerr) {
-          contenidos.push(r.c.content);
+          contenidos.push(r.c.content); // tal cual (incluye la firma de pensamiento que Gemini exige)
           const respuestas = await Promise.all(llamadas.slice(0, 4).map(async (fc) => {
             if (fc.name === 'buscar_web') busquedas.push(String((fc.args || {}).consulta || ''));
             return { functionResponse: { name: fc.name, response: await ejecutar(fc, vistas) } };
           }));
           contenidos.push({ role: 'user', parts: respuestas });
+          ronda++;
           continue;
         }
         const texto = textoDe(r.c);
@@ -267,18 +275,17 @@ async function preguntar(env, pedido, opciones) {
           const vistos = {}, fuentes = vistas.filter((x) => { const k = x.t || x.u; if (vistos[k] || vistos[x.u]) return false; vistos[k] = vistos[x.u] = 1; return true; }).slice(0, 6);
           return { text: texto, model: modelo, web: busquedas.length > 0, sources: fuentes, searches: busquedas.slice(0, 4), traza };
         }
-        fallo = { status: 'vacío', texto: (r.c && r.c.finishReason) || '' };
+        ultimo = 'La IA no devolvió texto (' + ((r.c && r.c.finishReason) || 'sin motivo') + ').';
         break;
       }
-      if (fallo && fallo.status) ultimo = fallo.status + ' ' + (fallo.texto || '');
-      else if (fallo && fallo.tiempo) ultimo = modelo + ' tardó demasiado';
-      if (fallo && (fallo.status === 400 || fallo.status === 403)) break; // clave mala o pedido rechazado: siguiente clave
-      if (TOPE_MS - (Date.now() - inicio) < 5000) break;
     }
   }
   // último recurso: IA gratis de Cloudflare (solo texto)
   if (!op.soloGoogle) {
-    const cf = await respaldoCloudflare(env, pedido);
+    let extra = '';
+    if (busquedas.length) extra = '\n\nRESULTADOS DE BÚSQUEDA YA HECHOS (puedes usarlos y citarlos):\n' + contenidos.filter((c) => c.parts && c.parts[0] && c.parts[0].functionResponse)
+      .map((c) => c.parts.map((p) => JSON.stringify(p.functionResponse.response).slice(0, 3000)).join('\n')).join('\n');
+    const cf = await respaldoCloudflare(env, extra ? Object.assign({}, pedido, { systemInstruction: { parts: [{ text: extra }].concat(pedido.systemInstruction.parts) } }) : pedido);
     if (cf) return Object.assign(cf, { respaldo: true, traza });
   }
   const limite = /429|RESOURCE_EXHAUSTED/.test(ultimo);
@@ -294,7 +301,7 @@ export default {
       if (!(await codigoValido(u.searchParams.get('code')))) return responder({ error: 'Código inválido' }, 401, origin);
       return responder({ resultados: await buscarWeb(u.searchParams.get('buscar')) }, 200, origin);
     }
-    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 5, web: true }, 200, origin);
+    if (req.method === 'GET') return responder({ ok: true, msg: 'Intermediario de Umbral funcionando.', clave: !!env.GEMINI_API_KEY, claves: claves(env).length, respaldo: !!env.AI, version: 6, web: true }, 200, origin);
     if (req.method !== 'POST') return responder({ error: 'Método no permitido' }, 405, origin);
     if (origin && !ORIGENES.includes(origin)) return responder({ error: 'Origen no permitido' }, 403, origin);
     if (!claves(env).length && !env.AI) return responder({ error: 'Falta la clave GEMINI_API_KEY en Cloudflare.' }, 500, origin);
