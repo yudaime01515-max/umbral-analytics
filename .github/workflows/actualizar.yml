@@ -36,7 +36,7 @@ jobs:
         run: |
           git config user.name "umbral-bot"
           git config user.email "umbral-bot@users.noreply.github.com"
-          fin=$((SECONDS+20400))   # 5 h 40 min
+          fin=$((SECONDS+18600))   # 5 h 10 min: deja margen para la última vuelta (GitHub corta a las 5 h 55)
           while :; do
             vuelta=$SECONDS
             # parte de lo último que hay en GitHub (esports en vivo también guarda datos)
@@ -55,8 +55,10 @@ jobs:
               git push -q origin HEAD:main && break
               echo "Otro guardado se cruzó, reintento $i"; sleep 5
             done
-            [ $SECONDS -ge $fin ] && break
-            espera=$((1800-(SECONDS-vuelta))); [ $espera -gt 0 ] && sleep $espera
+            # la espera nunca pasa del final (si no, GitHub corta la tarea y no se relanza)
+            [ $((SECONDS+300)) -ge $fin ] && break
+            espera=$((1800-(SECONDS-vuelta))); resto=$((fin-SECONDS)); [ $espera -gt $resto ] && espera=$resto
+            [ $espera -gt 0 ] && sleep $espera
           done
 
       - name: Volver a lanzarse

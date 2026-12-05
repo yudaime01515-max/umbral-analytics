@@ -30,7 +30,7 @@ jobs:
           # GitHub casi no respeta el horario, así que cada ejecución se queda ~5 h 40 min
           # revisando el marcador cada 2 minutos y medio (cada 10 min si no hay nada en juego)
           # y al final se vuelve a lanzar sola. Para apagarlo: cancelar en la pestaña Actions.
-          fin=$((SECONDS+20400))
+          fin=$((SECONDS+19800))   # 5 h 30 min (GitHub corta a las 5 h 55)
           while :; do
             git fetch -q origin main && git reset -q --hard origin/main
             out=$(php esports_live.php); echo "$out"
